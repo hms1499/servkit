@@ -8,15 +8,22 @@ import {
   OutputInvalid,
   OutputTruncated,
   ServkitError,
+  ToolCallUnsupported,
 } from "./errors.js";
 import { loadFixture, saveFixture, type FixtureRef } from "./fixtures.js";
 import type { Ctx, Graph, ModelNode, Node } from "./graph.js";
-import { chat, costUsd, listModels, type ChatBody, type ServReply } from "./serv.js";
+import { callGraph, chat, costUsd, listModels, type ChatBody, type ServReply } from "./serv.js";
 
 const GUARD_MODEL = "gpt-6-luna";
 
 export interface RunOptions {
   backend: "local" | "replay" | "console";
+  /** The console graph's id (gr_…). Required for console runs and their replays. */
+  graphId?: string;
+  /** Your own label for the graph's current state, "1" by default. Change it after editing the graph in the console. */
+  graphVersion?: string;
+  /** Which recordings to replay. Defaults to "local". */
+  from?: "local" | "console";
   /** Links this run to a payment. Generated when left out. */
   runId?: string;
   /** Defaults to the SERV_API_KEY environment variable. */
@@ -83,17 +90,30 @@ export async function runGraph<I extends z.ZodObject, O extends z.ZodObject>(
     if (opts.record && opts.backend === "replay") {
       throw new InputInvalid("A replay cannot be recorded. Record on the local or console backend.");
     }
-    const run: Run = { graph: graph.name, opts, trace: [], recordedAt: null };
-    if (opts.backend === "console") throw new GraphInvalid(`The ${opts.backend} backend is not available yet.`);
-    if (!graph.nodes) {
+    const onConsole = opts.backend === "console" || (opts.backend === "replay" && opts.from === "console");
+    if (onConsole && !opts.graphId) {
+      throw new InputInvalid(`Graph "${graph.name}" needs a graphId (gr_…) to run on the console backend.`);
+    }
+    if (!onConsole && !graph.nodes) {
       throw new GraphInvalid(`Graph "${graph.name}" has no nodes, so it can only run on the console backend.`);
     }
+    const run: Run = { graph: graph.name, opts, trace: [], recordedAt: null };
     if (graph.guard) await checkGuard(run, parsed.data);
-    const output = await runNodes(run, graph.nodes, parsed.data);
+
+    let output: z.output<O>;
+    let servRunId: string | null = null;
+    if (onConsole) {
+      const reply = await runConsole(run, opts.graphId!, parsed.data);
+      servRunId = reply.servRunId;
+      output = withRunId(reply, () => checkText(`Graph "${graph.name}"`, graph.output, graphText(reply.body)));
+    } else {
+      const value = await runNodes(run, graph.nodes!, parsed.data);
+      output = checkOutput(`Graph "${graph.name}"`, graph.output, value, JSON.stringify(value));
+    }
     const { trace } = run;
 
     return {
-      output: checkOutput(`Graph "${graph.name}"`, graph.output, output, JSON.stringify(output)),
+      output,
       trace,
       usage: {
         inputTokens: trace.reduce((sum, t) => sum + t.inputTokens, 0),
@@ -104,7 +124,7 @@ export async function runGraph<I extends z.ZodObject, O extends z.ZodObject>(
         0,
       ),
       runId,
-      servRunId: null,
+      servRunId,
       backend: opts.backend,
       recordedAt: run.recordedAt,
     };
@@ -169,6 +189,42 @@ async function runModelNode(run: Run, node: ModelNode, input: unknown): Promise<
     }
     return checkText(where, node.schema, message.content ?? message.refusal ?? "");
   });
+}
+
+/** The console's own steps are not visible here, so the whole run is one trace entry. */
+async function runConsole(run: Run, graphId: string, input: unknown): Promise<ServReply> {
+  const ref: FixtureRef = { graph: run.graph, kind: "console", key: [graphId, run.opts.graphVersion ?? "1", input] };
+  // SERV reports no cost for a graph run, and its steps may use different models.
+  const noPrice = async () => null;
+  const { reply, cost } = await send(run, ref, () => callGraph(graphId, input, servOptions(run.opts)), noPrice);
+  run.trace.push({
+    node: run.graph,
+    type: "graph",
+    model: graphId,
+    ms: reply.ms,
+    inputTokens: reply.body.usage?.input_tokens ?? 0,
+    outputTokens: reply.body.usage?.output_tokens ?? 0,
+    costUsd: cost,
+    requestId: reply.servRunId,
+  });
+  return reply;
+}
+
+/** The text a graph answered with, or the reason why there is none. */
+function graphText(body: any): string {
+  const items: any[] = body.output ?? [];
+  const call = items.find((item) => item.type === "function_call");
+  if (call) {
+    throw new ToolCallUnsupported(`The graph asked for the tool "${call.name}". servkit cannot run tools for a graph yet.`);
+  }
+  if (body.status === "incomplete") {
+    throw new OutputTruncated("The graph's answer was cut off: SERV reported the run as incomplete.");
+  }
+  if (body.status !== "completed") {
+    throw new GraphRunFailed(`The graph run ended with status "${body.status}". Open it in the graph's Runs panel.`);
+  }
+  const content = items.flatMap((item) => item.content ?? []);
+  return body.output_text || (content.find((part) => part.type === "output_text")?.text ?? "");
 }
 
 /** Prompt Guard does not run inside graphs, so it gets its own call on the raw input. */
