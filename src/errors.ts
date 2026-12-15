@@ -56,6 +56,21 @@ export class PaymentOutcomeUnknown extends ServkitError {
   constructor(
     message: string,
     readonly receiptPath: string,
+    /** What the seller answered, if it answered at all. */
+    readonly response: Response | null = null,
+  ) {
+    super(message);
+  }
+}
+
+/** The payment went through, but something after it failed. Paying again would cost money twice. */
+export class PaidWithError extends ServkitError {
+  constructor(
+    message: string,
+    readonly txHash: string,
+    readonly receiptPath: string,
+    /** What you paid for, or as much of it as arrived. */
+    readonly response: Response,
   ) {
     super(message);
   }

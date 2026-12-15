@@ -1,8 +1,8 @@
-import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Address, Hex } from "viem";
-import { InputInvalid, PaymentOutcomeUnknown } from "./errors.js";
-import { authorizationStatus, type KiteNetwork } from "./kite.js";
+import { InputInvalid, PaymentOutcomeUnknown, PaymentRefused } from "./errors.js";
+import { authorizationStatus, NETWORKS, type KiteNetwork } from "./kite.js";
 
 /** How far past the deadline our own clock must be before we trust it over a quiet chain. */
 const CLOCK_MARGIN_S = 600;
@@ -46,26 +46,55 @@ export function readReceipt(path: string): Receipt {
 
 /**
  * Writes a new receipt and returns its path. Refuses when an earlier payment for the same
- * request is unresolved; a replay pays nothing, so it is never refused. Synchronous, so two calls in one process cannot both get through.
+ * request is unresolved; a replay pays nothing, so it is never refused. Synchronous and locked,
+ * so neither two calls nor two processes can both get through.
  */
 export function createReceipt(dir: string, receipt: Receipt): string {
   if (!/^[A-Za-z0-9_-]+$/.test(receipt.runId)) {
     throw new InputInvalid(`The run id "${receipt.runId}" can only use letters, digits, "_" and "-".`);
   }
   mkdirSync(dir, { recursive: true });
-  // shortcut: two processes can still race, add a lock file if that happens
-  const others = receipt.replayed ? [] : readdirSync(dir).filter((name) => name.endsWith(".json"));
-  for (const file of others) {
+  if (receipt.replayed) return writeNew(dir, receipt);
+
+  const unlock = lock(join(dir, ".lock"));
+  try {
+    refuseIfUnresolved(dir, receipt.requestHash);
+    return writeNew(dir, receipt);
+  } finally {
+    unlock();
+  }
+}
+
+/** Held only while checking and writing, so waiting a second is plenty. */
+function lock(path: string): () => void {
+  for (let attempt = 0; attempt < 50; attempt++) {
+    try {
+      writeFileSync(path, "", { flag: "wx" });
+      return () => rmSync(path);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+    }
+  }
+  throw new PaymentRefused(
+    `Another process is writing a receipt, so nothing was signed. If none is running, one crashed: delete ${path} and try again.`,
+  );
+}
+
+function refuseIfUnresolved(dir: string, hash: string): void {
+  for (const file of readdirSync(dir).filter((name) => name.endsWith(".json"))) {
     const path = join(dir, file);
     const { requestHash, status } = readReceipt(path);
-    if (requestHash === receipt.requestHash && (status === "pending" || status === "unknown")) {
+    if (requestHash === hash && (status === "pending" || status === "unknown")) {
       throw new PaymentOutcomeUnknown(
         `An earlier payment for this request may have gone through, so nothing was signed. Run checkReceipt("${path}") first.`,
         path,
       );
     }
   }
+}
 
+function writeNew(dir: string, receipt: Receipt): string {
   const name = `${receipt.createdAt.replaceAll(":", "-")}-${receipt.runId}`;
   for (let n = 1; ; n++) {
     const path = join(dir, `${name}${n > 1 ? `-${n}` : ""}.json`);
@@ -100,9 +129,10 @@ export async function checkReceipt(path: string): Promise<Receipt> {
     receipt.nonce as Hex,
   );
   if (used) return updateReceipt(path, { status: "settled" });
-  // Kite testnet makes no blocks while idle, so the chain's clock alone could stand still forever.
-  const expired =
-    chainTime >= receipt.validBefore || Date.now() / 1000 > receipt.validBefore + CLOCK_MARGIN_S;
+  // On a chain that idles, the chain's clock can stand still for hours, so ours has to do.
+  // On any other chain, an old block means the node lags behind and cannot be trusted yet.
+  const ourClockSaysSo = Date.now() / 1000 > receipt.validBefore + CLOCK_MARGIN_S;
+  const expired = chainTime >= receipt.validBefore || (NETWORKS[receipt.network].idles && ourClockSaysSo);
   return expired ? updateReceipt(path, { status: "failed" }) : receipt;
 }
 

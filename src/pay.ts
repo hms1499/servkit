@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { formatUnits, isAddress, isAddressEqual, parseUnits, toHex, type Address, type PrivateKeyAccount } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
-import { InputInvalid, NetworkFailed, PaymentOutcomeUnknown, PaymentRefused, TimedOut } from "./errors.js";
+import { InputInvalid, NetworkFailed, PaidWithError, PaymentOutcomeUnknown, PaymentRefused, TimedOut } from "./errors.js";
 import { loadPayment, savePayment, sha256 } from "./fixtures.js";
 import { NETWORKS, signAuthorization, type Authorization, type KiteNetwork } from "./kite.js";
 import { createReceipt, updateReceipt } from "./receipts.js";
@@ -52,12 +52,13 @@ interface Terms {
  *
  * The receipt is written before the payment leaves. When nobody confirms the payment, this throws
  * PaymentOutcomeUnknown and refuses to pay for the same request again until checkReceipt settles it.
+ * When the payment went through but something after it failed, this throws PaidWithError.
  */
-export async function payX402(url: string, opts: PayOptions): Promise<PayResult> {
+export async function payX402(address: string, opts: PayOptions): Promise<PayResult> {
   const { network, maxUsd, runId = randomUUID(), init = {}, mode = "live", timeoutMs = 60_000 } = opts;
   const { receiptsDir = "receipts", fixturesDir = "fixtures" } = opts;
   if (!Number.isFinite(maxUsd) || maxUsd <= 0) throw new InputInvalid(`maxUsd must be above 0. Got ${maxUsd}.`);
-  checkUrl(url);
+  const url = checkUrl(address);
   const method = init.method?.toUpperCase() ?? "GET";
   const requestHash = sha256([network, method, url, init.body ?? ""]);
   const request = { url, method, requestHash, network, asset: NETWORKS[network].asset, runId, servRunId: null };
@@ -116,57 +117,107 @@ export async function payX402(url: string, opts: PayOptions): Promise<PayResult>
     accepted: terms.accepted,
     payload: { signature, authorization: auth },
   });
-  const unknown = (reason: string, cause?: unknown) => {
+  const unknown = (reason: string, answer: Response | null, cause?: unknown) => {
     updateReceipt(receiptPath, { status: "unknown" });
     // Sellers can echo what they received. A signature must not end up in a log.
-    const safe = reason.replaceAll(header, "[payment]").replaceAll(signature, "[signature]").slice(0, 300);
+    const safe = reason.replaceAll(header, "[payment]").replaceAll(signature.slice(2), "[signature]").slice(0, 300);
     const error = new PaymentOutcomeUnknown(
       `The payment was not confirmed (${safe}). It may still go through. Run checkReceipt("${receiptPath}") before paying again.`,
       receiptPath,
+      answer,
     );
     error.cause = cause;
     return error;
   };
 
-  let response: Response;
+  let live: Response;
   try {
-    response = await fetch(url, {
+    live = await fetch(url, {
       ...init,
       headers: { ...init.headers, "PAYMENT-SIGNATURE": header },
       redirect: "manual",
       signal: AbortSignal.timeout(timeoutMs),
     });
   } catch (cause) {
-    throw unknown(describe(cause), cause);
+    throw unknown(describe(cause), null, cause);
   }
 
-  const settlement = fromBase64(response.headers.get("payment-response"));
+  const settlement = fromBase64(live.headers.get("payment-response"));
   if (settlement?.success !== true || !/^0x[0-9a-f]{64}$/i.test(settlement.transaction)) {
-    throw unknown(`HTTP ${response.status}: ${await sellerReason(response, settlement)}`);
+    const { response } = await download(live);
+    throw unknown(`HTTP ${live.status}: ${await sellerReason(response.clone(), settlement)}`, response);
   }
-  // Settled even if the response is an error: the money is spent.
+
+  // Settled even if the response is an error: the money is spent. From here on, nothing may lose the response.
   const txHash: string = settlement.transaction;
-  updateReceipt(receiptPath, { status: "settled", txHash });
-  if (mode === "record") {
-    await savePayment(fixturesDir, requestHash, {
-      recordedAt: new Date().toISOString(),
-      status: response.status,
-      contentType: response.headers.get("content-type"),
-      body: await response.clone().text(),
+  const problems: unknown[] = [];
+  const attempt = async (step: () => unknown) => {
+    try {
+      await step();
+    } catch (error) {
+      problems.push(error);
+    }
+  };
+  await attempt(() => updateReceipt(receiptPath, { status: "settled", txHash }));
+  const { response, error } = await download(live);
+  if (error) problems.push(error);
+  if (mode === "record" && !error) {
+    await attempt(async () =>
+      savePayment(fixturesDir, requestHash, {
+        recordedAt: new Date().toISOString(),
+        status: response.status,
+        contentType: response.headers.get("content-type"),
+        body: await response.clone().text(),
+        txHash,
+        amountUsd,
+        payTo: terms.payTo,
+      }),
+    );
+  }
+  if (problems.length > 0) {
+    const failed = new PaidWithError(
+      `Paid (tx ${txHash}), but then: ${problems.map(describe).join("; ")}. Do not pay again. The response is on this error, and the receipt is ${receiptPath}.`,
       txHash,
-      amountUsd,
-      payTo: terms.payTo,
-    });
+      receiptPath,
+      response,
+    );
+    failed.cause = problems[0];
+    throw failed;
   }
   return { response, txHash, amountUsd, payTo: terms.payTo, receiptPath };
 }
 
-function checkUrl(url: string): void {
-  const { protocol, hostname } = new URL(url);
+/**
+ * Reads the whole body now, so that the request's timeout cannot cut it off in the caller's hands.
+ * If the connection breaks, returns what arrived together with the error.
+ */
+async function download(live: Response): Promise<{ response: Response; error?: unknown }> {
+  const chunks: Uint8Array[] = [];
+  let error: unknown;
+  try {
+    for await (const chunk of live.body ?? []) chunks.push(chunk);
+  } catch (cause) {
+    error = cause;
+  }
+  const headers = new Headers(live.headers);
+  // fetch already decoded the body, so these two no longer describe it.
+  headers.delete("content-encoding");
+  headers.delete("content-length");
+  const body = chunks.length > 0 ? Buffer.concat(chunks) : null;
+  return { response: new Response(body, { status: live.status, statusText: live.statusText, headers }), error };
+}
+
+/** Returns the URL in its one normal spelling, so the same request always has the same hash. */
+function checkUrl(address: string): string {
+  if (!URL.canParse(address)) throw new InputInvalid(`"${address}" is not a full URL.`);
+  const url = new URL(address);
+  url.hash = "";
+  const { protocol, hostname } = url;
   const local = ["localhost", "127.0.0.1", "[::1]"].includes(hostname);
   if (protocol !== "https:" && !(protocol === "http:" && local)) {
     throw new PaymentRefused(`${url} is not https, so others could read or change the payment.`);
   }
+  return url.href;
 }
 
 async function firstRequest(url: string, init: PayOptions["init"], timeoutMs: number): Promise<Response> {

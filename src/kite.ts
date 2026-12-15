@@ -15,6 +15,8 @@ export const NETWORKS = {
     symbol: "pieUSD",
     decimals: 18,
     domain: { name: "pieUSD", version: "1" },
+    /** Whether the chain stops making blocks when nobody uses it. */
+    idles: true,
   },
   "kite-mainnet": {
     chainId: 2366,
@@ -24,6 +26,7 @@ export const NETWORKS = {
     symbol: "USDC.e",
     decimals: 6,
     domain: { name: "Bridged USDC (Kite AI)", version: "2" },
+    idles: false,
   },
 } as const satisfies Record<KiteNetwork, unknown>;
 
@@ -80,13 +83,14 @@ export async function authorizationStatus(
 ): Promise<{ used: boolean; chainTime: number }> {
   const { rpc, asset } = NETWORKS[network];
   const client = createPublicClient({ transport: http(rpc) });
-  // Time first: a payment still unused after a block past its deadline can never be used.
-  const { timestamp } = await client.getBlock();
+  // Both answers come from the same block: unused in a block past the deadline means it can never be used.
+  const { timestamp, number } = await client.getBlock();
   const used = await client.readContract({
     address: asset,
     abi: parseAbi(["function authorizationState(address authorizer, bytes32 nonce) view returns (bool)"]),
     functionName: "authorizationState",
     args: [from, nonce],
+    blockNumber: number,
   });
   return { used, chainTime: Number(timestamp) };
 }

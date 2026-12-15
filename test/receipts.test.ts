@@ -108,6 +108,32 @@ test.each<[string, Receipt["status"], { used: boolean; validBefore: number; bloc
   expect(readReceipt(path)).toMatchObject({ status: expected, txHash: null });
 });
 
+test("checkReceipt: on mainnet a stale block means a lagging node, not a failed payment", async () => {
+  const path = createReceipt(dir, receipt({ status: "unknown", network: "kite-mainnet", validBefore: now() - 3000 }));
+  stubChain({ used: false, blockTime: now() - 5000 });
+  expect((await checkReceipt(path)).status).toBe("unknown");
+});
+
+test("checkReceipt reads the payment's state at the block whose time it used", async () => {
+  const path = createReceipt(dir, receipt({ status: "unknown" }));
+  const chain = stubChain({ used: false, blockTime: now() });
+  await checkReceipt(path);
+  const calls = chain.mock.calls.map(([, init]) => JSON.parse(String(init.body)));
+  expect(calls.find((c) => c.method === "eth_call").params[1]).toBe("0x1");
+});
+
+test("another process that is writing a receipt right now blocks this one", () => {
+  writeFileSync(join(dir, ".lock"), "");
+  expect(() => createReceipt(dir, receipt())).toThrow(/\.lock/);
+  expect(readdirSync(dir)).toEqual([".lock"]);
+});
+
+test("the lock is released after success and after a refusal", () => {
+  createReceipt(dir, receipt());
+  expect(() => createReceipt(dir, receipt())).toThrow(/checkReceipt/);
+  expect(readdirSync(dir).filter((f) => f.startsWith(".lock"))).toEqual([]);
+});
+
 test.each(["settled", "failed"] as const)("checkReceipt leaves a %s receipt alone", async (status) => {
   const path = createReceipt(dir, receipt({ status }));
   const chain = stubChain({ used: true, blockTime: now() });

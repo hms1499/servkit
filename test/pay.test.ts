@@ -1,4 +1,4 @@
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
@@ -192,14 +192,14 @@ test("a signed request never follows a redirect", async () => {
 test("no file or error contains the key or the signature, even if the seller echoes it", async () => {
   const seller = await startSeller({
     onPaid: (res, req) =>
-      res.writeHead(400).end(`${req.payment.payload.signature} ${req.headers["payment-signature"]}`),
+      res.writeHead(400).end(`${req.payment.payload.signature.slice(2)} ${req.headers["payment-signature"]}`),
   });
   const error = await fails(pay(`${seller.url}/quote`));
   const [{ payment, headers }] = seller.signed() as [any];
   const everything =
     error.message + error.stack + readdirSync(receiptsDir).map((f) => readFileSync(join(receiptsDir, f), "utf8"));
   expect(everything).not.toContain(key.slice(2));
-  expect(everything).not.toContain(payment.payload.signature);
+  expect(everything).not.toContain(payment.payload.signature.slice(2));
   expect(everything).not.toContain(String(headers["payment-signature"]).slice(0, 100));
 });
 
@@ -217,4 +217,63 @@ test("a key without 0x, as MetaMask exports it, works", async () => {
   vi.stubEnv("KITE_PRIVATE_KEY", key.slice(2));
   const seller = await startSeller();
   expect((await pay(`${seller.url}/quote`)).txHash).toBe(TX);
+});
+
+test("the paid body can still be read long after the timeout", async () => {
+  const seller = await startSeller();
+  const { response } = await pay(`${seller.url}/quote`, { timeoutMs: 100 });
+  await new Promise((done) => setTimeout(done, 150));
+  expect(await response.json()).toEqual({ fare: 12 });
+});
+
+test("a download cut off after payment reports the payment and keeps what arrived", async () => {
+  const seller = await startSeller({
+    onPaid: (res) => {
+      res.writeHead(200, { ...settled, "content-length": "100" }).write("half");
+      setTimeout(() => res.destroy(), 30);
+    },
+  });
+  const error = await fails(pay(`${seller.url}/quote`));
+  expect(error).toMatchObject({ name: "PaidWithError", txHash: TX });
+  expect(await error.response.text()).toBe("half");
+  expect(readReceipt(error.receiptPath)).toMatchObject({ status: "settled", txHash: TX });
+});
+
+test("a recording that cannot be saved does not lose the paid response", async () => {
+  const seller = await startSeller();
+  const file = join(receiptsDir, "not-a-folder");
+  writeFileSync(file, "");
+  const error = await fails(pay(`${seller.url}/quote`, { mode: "record", fixturesDir: file }));
+  expect(error).toMatchObject({ name: "PaidWithError", txHash: TX });
+  expect(await error.response.json()).toEqual({ fare: 12 });
+});
+
+test("a receipt that cannot be updated does not lose the paid response, and still blocks", async () => {
+  const seller = await startSeller({
+    onPaid: (res) => {
+      chmodSync(receiptsDir, 0o500);
+      res.writeHead(200, settled).end('{"fare":12}');
+    },
+  });
+  const error = await fails(pay(`${seller.url}/quote`));
+  chmodSync(receiptsDir, 0o700);
+  expect(error).toMatchObject({ name: "PaidWithError", txHash: TX });
+  expect(await error.response.json()).toEqual({ fare: 12 });
+  expect(readReceipt(error.receiptPath).status).toBe("pending");
+});
+
+test("goods delivered without a confirmation are kept on the error", async () => {
+  const seller = await startSeller({ onPaid: (res) => res.writeHead(200).end('{"fare":12}') });
+  const error = await fails(pay(`${seller.url}/quote`));
+  expect(error.name).toBe("PaymentOutcomeUnknown");
+  expect(await error.response.json()).toEqual({ fare: 12 });
+});
+
+test("another spelling of the same URL does not get around an unknown payment", async () => {
+  const seller = await startSeller({ onPaid: (res) => res.destroy() });
+  await fails(pay(seller.url));
+  for (const url of [`${seller.url}/`, `${seller.url}/#again`, seller.url.replace("http", "HTTP")]) {
+    expect((await fails(pay(url))).name).toBe("PaymentOutcomeUnknown");
+  }
+  expect(seller.signed()).toHaveLength(1);
 });

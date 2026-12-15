@@ -116,7 +116,7 @@ Console recordings are different, because servkit cannot see when you edit a gra
 ## Pay for data on Kite
 
 ```ts
-import { linkReceipt, payX402, runGraph } from "@hms1499/servkit";
+import { linkReceipt, payX402, runGraph, ServkitError } from "@hms1499/servkit";
 import sentiment from "./sentiment.ts";
 
 const { response, receiptPath } = await payX402("https://seller.example/review", {
@@ -124,12 +124,20 @@ const { response, receiptPath } = await payX402("https://seller.example/review",
   maxUsd: 0.02, // a higher price is refused
   runId: "review-42",
 });
-const result = await runGraph(sentiment, { text: await response.text() }, {
-  backend: "console",
-  graphId: "gr_…",
-  runId: "review-42",
-});
-if (receiptPath) linkReceipt(receiptPath, result);
+if (!response.ok) throw new Error(`The seller answered HTTP ${response.status}`);
+
+try {
+  const result = await runGraph(sentiment, { text: await response.text() }, {
+    backend: "console",
+    graphId: "gr_…",
+    runId: "review-42",
+  });
+  if (receiptPath) linkReceipt(receiptPath, result);
+} catch (error) {
+  // The data is paid for either way, so note which run used it.
+  if (receiptPath && error instanceof ServkitError) linkReceipt(receiptPath, error);
+  throw error;
+}
 ```
 
 The wallet key is read from `KITE_PRIVATE_KEY`. **Use a wallet made only for testing.** Payments use pieUSD on testnet and USDC.e on mainnet. The seller cannot change the token.
@@ -143,6 +151,10 @@ const receipt = await checkReceipt("receipts/….json");
 // "settled": the money moved. "failed": it never will, so you can pay again.
 // "pending" or "unknown": too early to tell. Try again later.
 ```
+
+If the payment went through but something after it failed, such as a cut-off download, you get `PaidWithError`. It carries the transaction hash and whatever the seller sent.
+
+This protection lives in the `receipts/` folder of the current directory. Programs that share a wallet should also share that folder (`receiptsDir`).
 
 Receipts never contain your key or a signature. Keep the folder out of git if the URLs are private.
 
