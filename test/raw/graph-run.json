@@ -1,0 +1,38 @@
+{
+  "status": 200,
+  "request_id": "1c928d92-5c2f-412b-86cd-21bff6964610",
+  "body": {
+    "id": "resp_1c928d92-5c2f-412b-86cd-21bff6964610",
+    "object": "response",
+    "created_at": 1797302472,
+    "model": "gr_0000000000000001",
+    "status": "completed",
+    "output": [
+      {
+        "type": "message",
+        "id": "msg_1c928d92-5c2f-412b-86cd-21bff6964610",
+        "role": "assistant",
+        "status": "completed",
+        "content": [
+          {
+            "type": "output_text",
+            "text": "{\"verdict\":\"POSITIVE\",\"reason\":\"The text expresses love for the product, indicating a positive sentiment.\"}",
+            "annotations": []
+          }
+        ]
+      }
+    ],
+    "output_text": "{\"verdict\":\"POSITIVE\",\"reason\":\"The text expresses love for the product, indicating a positive sentiment.\"}",
+    "usage": {
+      "input_tokens": 593,
+      "output_tokens": 72,
+      "total_tokens": 665,
+      "input_tokens_details": {
+        "cached_tokens": 0
+      },
+      "output_tokens_details": {
+        "reasoning_tokens": 0
+      }
+    }
+  }
+}

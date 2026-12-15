@@ -1,0 +1,10 @@
+{
+  "status": 404,
+  "request_id": null,
+  "body": {
+    "error": {
+      "message": "Not found",
+      "type": "invalid_request_error"
+    }
+  }
+}

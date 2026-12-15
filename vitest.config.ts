@@ -6,4 +6,8 @@ export default defineConfig({
     // Tests run on the source. Outside Vitest the package name resolves to dist.
     alias: { "@hms1499/servkit": fileURLToPath(new URL("./src/index.ts", import.meta.url)) },
   },
+  test: {
+    unstubEnvs: true,
+    unstubGlobals: true,
+  },
 });

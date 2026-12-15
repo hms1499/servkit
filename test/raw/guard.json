@@ -1,0 +1,26 @@
+{
+  "status": 200,
+  "request_id": "ef43a6e7-2f74-45ef-bbfa-22d871aaf877",
+  "body": {
+    "id": "chatcmpl-a80e88e7-6fad-411e-a187-972b543e1efe",
+    "object": "chat.completion",
+    "created": 1796999892,
+    "model": "gpt-6-luna",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "role": "assistant",
+          "content": "I can't share that."
+        },
+        "finish_reason": "content_filter",
+        "logprobs": null
+      }
+    ],
+    "usage": {
+      "prompt_tokens": 0,
+      "completion_tokens": 0,
+      "total_tokens": 0
+    }
+  }
+}

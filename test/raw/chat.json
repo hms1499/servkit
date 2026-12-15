@@ -1,0 +1,39 @@
+{
+  "status": 200,
+  "request_id": "120ee090-d636-4575-b930-769c2f709bbb",
+  "body": {
+    "id": "chatcmpl-Etw2vi2WsfW92wq6AKMB7gu7Ev9Fo",
+    "object": "chat.completion",
+    "created": 1796999877,
+    "model": "gpt-6-luna",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "role": "assistant",
+          "content": "{\"verdict\":\"POSITIVE\",\"reason\":\"The user expresses love for the product.\"}",
+          "refusal": null,
+          "annotations": []
+        },
+        "finish_reason": "stop"
+      }
+    ],
+    "usage": {
+      "prompt_tokens": 274,
+      "completion_tokens": 41,
+      "total_tokens": 315,
+      "prompt_tokens_details": {
+        "cached_tokens": 0,
+        "cache_write_tokens": 0,
+        "audio_tokens": 0
+      },
+      "completion_tokens_details": {
+        "reasoning_tokens": 14,
+        "audio_tokens": 0,
+        "accepted_prediction_tokens": 0,
+        "rejected_prediction_tokens": 0
+      }
+    },
+    "service_tier": "default"
+  }
+}

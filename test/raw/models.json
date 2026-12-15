@@ -1,0 +1,56 @@
+{
+  "status": 200,
+  "request_id": null,
+  "body": {
+    "items": [
+      {
+        "modelId": "gpt-6-luna",
+        "displayName": "GPT-6-Luna",
+        "provider": "openai",
+        "pricing": {
+          "input": 13,
+          "output": 65,
+          "cachedInput": 2
+        },
+        "specs": {
+          "contextWindow": "1M",
+          "maxOutput": "128K",
+          "reasoning": true
+        },
+        "modality": [
+          "text",
+          "image",
+          "file"
+        ],
+        "endpoints": [
+          "chatCompletions",
+          "responses"
+        ]
+      },
+      {
+        "modelId": "claude-fable-5",
+        "displayName": "Claude Fable 5",
+        "provider": "anthropic",
+        "pricing": {
+          "input": 1300,
+          "output": 6500,
+          "cachedInput": 130,
+          "cacheWrite5mInput": 1500,
+          "cacheWrite1hInput": 2400
+        },
+        "specs": {
+          "contextWindow": "1M",
+          "maxOutput": "128K",
+          "reasoning": false
+        },
+        "modality": [
+          "text"
+        ],
+        "endpoints": [
+          "chatCompletions",
+          "messages"
+        ]
+      }
+    ]
+  }
+}
