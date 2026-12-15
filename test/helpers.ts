@@ -29,3 +29,16 @@ export function stubFetch(...replies: (Reply | Error)[]) {
   vi.stubGlobal("fetch", mock);
   return mock;
 }
+
+/** A chat reply in SERV's real format, with this JSON as the model's answer. */
+export function chatReply(answer: unknown, change: Record<string, unknown> = {}): Reply {
+  const body = raw("chat").body;
+  Object.assign(body.choices[0].message, { content: JSON.stringify(answer) });
+  Object.assign(body.choices[0], change);
+  return { body, headers: { "x-openserv-request-id": "req-1" } };
+}
+
+/** The JSON bodies sent to SERV, without the price list requests. */
+export function sentBodies(mock: ReturnType<typeof stubFetch>): any[] {
+  return mock.mock.calls.filter(([, init]) => init.body).map(([, init]) => JSON.parse(init.body!));
+}
