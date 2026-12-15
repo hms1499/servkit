@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { formatUnits, isAddress, isAddressEqual, parseUnits, toHex, type Address, type PrivateKeyAccount } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { InputInvalid, NetworkFailed, PaymentOutcomeUnknown, PaymentRefused, TimedOut } from "./errors.js";
-import { sha256 } from "./fixtures.js";
+import { loadPayment, savePayment, sha256 } from "./fixtures.js";
 import { NETWORKS, signAuthorization, type Authorization, type KiteNetwork } from "./kite.js";
 import { createReceipt, updateReceipt } from "./receipts.js";
 
@@ -16,6 +16,13 @@ export interface PayOptions {
   /** Links the payment to a graph run. Generated when left out. */
   runId?: string;
   init?: { method?: string; headers?: Record<string, string>; body?: string };
+  /**
+   * live (default) pays. record pays and saves the response.
+   * replay pays nothing: it answers from a recording and needs no wallet.
+   */
+  mode?: "live" | "record" | "replay";
+  /** Where recordings live. Defaults to "fixtures". */
+  fixturesDir?: string;
   /** Where receipts are written. Defaults to "receipts". */
   receiptsDir?: string;
   /** For each of the two requests. Defaults to 60 seconds. */
@@ -47,9 +54,32 @@ interface Terms {
  * PaymentOutcomeUnknown and refuses to pay for the same request again until checkReceipt settles it.
  */
 export async function payX402(url: string, opts: PayOptions): Promise<PayResult> {
-  const { network, maxUsd, runId = randomUUID(), init = {}, receiptsDir = "receipts", timeoutMs = 60_000 } = opts;
+  const { network, maxUsd, runId = randomUUID(), init = {}, mode = "live", timeoutMs = 60_000 } = opts;
+  const { receiptsDir = "receipts", fixturesDir = "fixtures" } = opts;
   if (!Number.isFinite(maxUsd) || maxUsd <= 0) throw new InputInvalid(`maxUsd must be above 0. Got ${maxUsd}.`);
   checkUrl(url);
+  const method = init.method?.toUpperCase() ?? "GET";
+  const requestHash = sha256([network, method, url, init.body ?? ""]);
+  const request = { url, method, requestHash, network, asset: NETWORKS[network].asset, runId, servRunId: null };
+
+  if (mode === "replay") {
+    const { status, contentType, body, txHash, amountUsd, payTo } = await loadPayment(fixturesDir, requestHash, url);
+    const receiptPath = createReceipt(receiptsDir, {
+      ...request,
+      status: "settled",
+      amountUsd,
+      payer: "",
+      payTo,
+      nonce: "",
+      validBefore: 0,
+      txHash,
+      createdAt: new Date().toISOString(),
+      replayed: true,
+      note: "REPLAY: no payment was made",
+    });
+    const headers: Record<string, string> = contentType ? { "content-type": contentType } : {};
+    return { response: new Response(body || null, { status, headers }), txHash, amountUsd, payTo, receiptPath };
+  }
 
   const first = await firstRequest(url, init, timeoutMs);
   if (first.status !== 402) return { response: first, txHash: null, amountUsd: 0, payTo: null, receiptPath: null };
@@ -66,23 +96,16 @@ export async function payX402(url: string, opts: PayOptions): Promise<PayResult>
     validBefore: String(now + terms.validitySeconds),
     nonce: toHex(randomBytes(32)),
   };
-  const method = init.method?.toUpperCase() ?? "GET";
   const amountUsd = Number(formatUnits(terms.value, NETWORKS[network].decimals));
   const receiptPath = createReceipt(receiptsDir, {
+    ...request,
     status: "pending",
-    url,
-    method,
-    requestHash: sha256([network, method, url, init.body ?? ""]),
-    network,
-    asset: NETWORKS[network].asset,
     amountUsd,
     payer: auth.from,
     payTo: auth.to,
     nonce: auth.nonce,
     validBefore: Number(auth.validBefore),
     txHash: null,
-    runId,
-    servRunId: null,
     createdAt: new Date().toISOString(),
   });
 
@@ -122,8 +145,20 @@ export async function payX402(url: string, opts: PayOptions): Promise<PayResult>
     throw unknown(`HTTP ${response.status}: ${await sellerReason(response, settlement)}`);
   }
   // Settled even if the response is an error: the money is spent.
-  updateReceipt(receiptPath, { status: "settled", txHash: settlement.transaction });
-  return { response, txHash: settlement.transaction, amountUsd, payTo: terms.payTo, receiptPath };
+  const txHash: string = settlement.transaction;
+  updateReceipt(receiptPath, { status: "settled", txHash });
+  if (mode === "record") {
+    await savePayment(fixturesDir, requestHash, {
+      recordedAt: new Date().toISOString(),
+      status: response.status,
+      contentType: response.headers.get("content-type"),
+      body: await response.clone().text(),
+      txHash,
+      amountUsd,
+      payTo: terms.payTo,
+    });
+  }
+  return { response, txHash, amountUsd, payTo: terms.payTo, receiptPath };
 }
 
 function checkUrl(url: string): void {

@@ -46,7 +46,7 @@ export function readReceipt(path: string): Receipt {
 
 /**
  * Writes a new receipt and returns its path. Refuses when an earlier payment for the same
- * request is unresolved. Synchronous, so two calls in one process cannot both get through.
+ * request is unresolved; a replay pays nothing, so it is never refused. Synchronous, so two calls in one process cannot both get through.
  */
 export function createReceipt(dir: string, receipt: Receipt): string {
   if (!/^[A-Za-z0-9_-]+$/.test(receipt.runId)) {
@@ -54,7 +54,8 @@ export function createReceipt(dir: string, receipt: Receipt): string {
   }
   mkdirSync(dir, { recursive: true });
   // shortcut: two processes can still race, add a lock file if that happens
-  for (const file of readdirSync(dir).filter((name) => name.endsWith(".json"))) {
+  const others = receipt.replayed ? [] : readdirSync(dir).filter((name) => name.endsWith(".json"));
+  for (const file of others) {
     const path = join(dir, file);
     const { requestHash, status } = readReceipt(path);
     if (requestHash === receipt.requestHash && (status === "pending" || status === "unknown")) {
