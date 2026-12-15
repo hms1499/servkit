@@ -60,6 +60,20 @@ test.each([
   expect(invalid(() => agent("a", { ...model, schema }))).toContain('"deep"');
 });
 
+test.each([
+  ["z.record", z.object({ tags: z.record(z.string(), z.string()) })],
+  ["z.looseObject", z.object({ tags: z.looseObject({ a: z.string() }) })],
+  ["z.record in an array", z.object({ list: z.array(z.record(z.string(), z.string())) })],
+])("rejects %s, whose field names are open", (_name, schema) => {
+  const message = invalid(() => agent("a", { ...model, schema }));
+  expect(message).toMatch(/"tags"|"list"/);
+  expect(message).toMatch(/fixed/);
+});
+
+test("rejects an agent schema that is itself open", () => {
+  expect(invalid(() => agent("a", { ...model, schema: z.looseObject({ a: z.string() }) }))).toMatch(/fixed/);
+});
+
 test("rejects a schema JSON Schema cannot express", () => {
   expect(invalid(() => agent("a", { ...model, schema: z.object({ at: z.date() }) }))).toContain('"a"');
   const output = z.object({ at: z.date() });

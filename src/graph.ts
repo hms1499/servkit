@@ -117,12 +117,8 @@ function modelNode(type: ModelNode["type"], name: string, def: ModelNodeDef): Mo
   checkName("Node", name);
   if (!def.prompt.trim()) throw new GraphInvalid(`Node "${name}": the prompt is empty, and SERV requires one.`);
   const jsonSchema = toJsonSchema(def.schema, `Node "${name}"`);
-  const optional = findOptional(jsonSchema);
-  if (optional) {
-    throw new GraphInvalid(
-      `Node "${name}": "${optional}" is optional, but SERV needs every field to be present. Use .nullable() instead.`,
-    );
-  }
+  const problem = findStrictProblem(jsonSchema, "the schema");
+  if (problem) throw new GraphInvalid(`Node "${name}": ${problem}`);
   return { type, name, ...def, jsonSchema };
 }
 
@@ -135,21 +131,31 @@ function checkName(kind: string, name: string): void {
   }
 }
 
-/** Returns the first field, at any depth, that is not required. */
-function findOptional(schema: JsonSchema): string | undefined {
-  const fields: Record<string, JsonSchema> = schema.properties ?? {};
-  for (const field of Object.keys(fields)) {
-    if (!schema.required?.includes(field)) return field;
+/**
+ * Models must answer in a strict JSON Schema: every field present, and no field names left open.
+ * Returns what breaks that, at any depth.
+ */
+function findStrictProblem(schema: JsonSchema, where: string): string | undefined {
+  if (schema.type === "object" && schema.additionalProperties !== false) {
+    return `${where} must have fixed field names. Use z.object() instead of z.record() or z.looseObject().`;
   }
-  const children = [
-    ...Object.values(fields),
-    ...Object.values<JsonSchema>(schema.$defs ?? {}),
-    ...["anyOf", "oneOf", "allOf", "prefixItems"].flatMap((key) => schema[key] ?? []),
-    ...["items", "additionalProperties"].map((key) => schema[key]),
+  const fields = Object.entries<JsonSchema>(schema.properties ?? {});
+  for (const [field] of fields) {
+    if (!schema.required?.includes(field)) {
+      return `"${field}" is optional, but SERV needs every field to be present. Use .nullable() instead.`;
+    }
+  }
+  const children: [string, JsonSchema][] = [
+    ...fields.map(([field, child]): [string, JsonSchema] => [`"${field}"`, child]),
+    ...[
+      ...Object.values<JsonSchema>(schema.$defs ?? {}),
+      ...["anyOf", "oneOf", "allOf", "prefixItems"].flatMap((key) => schema[key] ?? []),
+      ...(schema.items ? [schema.items] : []),
+    ].map((child): [string, JsonSchema] => [where, child]),
   ];
-  for (const child of children) {
-    const found = child && typeof child === "object" ? findOptional(child) : undefined;
-    if (found) return found;
+  for (const [name, child] of children) {
+    const problem = findStrictProblem(child, name);
+    if (problem) return problem;
   }
   return undefined;
 }
