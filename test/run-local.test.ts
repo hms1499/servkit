@@ -111,10 +111,13 @@ test("the guard sees the input first, and a block stops the run", async () => {
   expect(bodies[0].messages[1].content).toBe(JSON.stringify(text));
 });
 
-test("synthetic: the second block format is also GuardBlocked", async () => {
-  stubFetch(
-    chatReply(null, { finish_reason: "stop", message: { content: null, refusal: "I can't share that." } }),
-  );
+test.each([
+  ["content null", { content: null }],
+  ["content empty", { content: "" }],
+  ["no content", {}],
+])("synthetic: a guard refusal with %s is also GuardBlocked", async (_name, content) => {
+  const message = { ...content, refusal: "I can't share that." };
+  stubFetch(chatReply(null, { finish_reason: "stop", message }));
   expect(await fails(runGraph(sentiment, text, local))).toMatchObject({ name: "GuardBlocked" });
 });
 

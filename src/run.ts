@@ -239,7 +239,7 @@ async function checkGuard(run: Run, input: unknown): Promise<void> {
   });
   const { message, finish_reason } = reply.body.choices[0];
   // SERV reports a block as HTTP 200, in one of these two formats.
-  if (finish_reason === "content_filter" || (message.content === null && message.refusal)) {
+  if (finish_reason === "content_filter" || message.refusal) {
     withRunId(reply, () => {
       throw new GuardBlocked("Prompt Guard blocked the input, so the graph did not run.");
     });
