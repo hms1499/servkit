@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { beforeEach, expect, onTestFinished, test, vi } from "vitest";
 import { z } from "zod";
 import { defineGraph, runGraph } from "@hms1499/servkit";
-import sentiment from "./graph-files/sentiment.js";
+import sentiment from "../examples/sentiment/graph.ts";
 import { chatReply, raw, sentBodies, stubFetch } from "./helpers.js";
 
 // Only a contract: the nodes live in the console.

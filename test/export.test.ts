@@ -2,7 +2,7 @@ import { expect, test } from "vitest";
 import { z } from "zod";
 import { defineGraph, exportGraph, script } from "@hms1499/servkit";
 import { main } from "../src/cli.js";
-import sentiment from "./graph-files/sentiment.js";
+import sentiment from "../examples/sentiment/graph.ts";
 import { stubFetch } from "./helpers.js";
 
 const io = { input: z.object({ text: z.string() }), output: z.object({ ok: z.boolean() }) };
@@ -80,7 +80,7 @@ test("without nodes, consolePrompt is required", () => {
 test("the CLI prints the three parts and calls nothing", async () => {
   const f = stubFetch();
   let out = "";
-  const code = await main(["export", "test/graph-files/sentiment.ts"], { out: (s) => (out += s), err: () => {} });
+  const code = await main(["export", "examples/sentiment/graph.ts"], { out: (s) => (out += s), err: () => {} });
   expect(code).toBe(0);
   expect(out.match(/^## .*/gm)).toEqual(["## Diagram", "## Console prompt", "## Output schema"]);
   expect(f).not.toHaveBeenCalled();

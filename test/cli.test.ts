@@ -5,7 +5,7 @@ import { beforeEach, expect, onTestFinished, test, vi } from "vitest";
 import { main } from "../src/cli.js";
 import { chatReply, raw, stubFetch } from "./helpers.js";
 
-const file = "test/graph-files/sentiment.ts";
+const file = "examples/sentiment/graph.ts";
 const input = '{"text":"I love it"}';
 
 beforeEach(() => vi.stubEnv("SERV_API_KEY", "k"));

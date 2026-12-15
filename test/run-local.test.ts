@@ -1,7 +1,7 @@
 import { beforeEach, expect, test, vi } from "vitest";
 import { z } from "zod";
 import { agent, defineGraph, runGraph, script, type Node } from "@hms1499/servkit";
-import sentiment from "./graph-files/sentiment.js";
+import sentiment from "../examples/sentiment/graph.ts";
 import { chatReply, raw, sentBodies, stubFetch } from "./helpers.js";
 
 const local = { backend: "local" } as const;

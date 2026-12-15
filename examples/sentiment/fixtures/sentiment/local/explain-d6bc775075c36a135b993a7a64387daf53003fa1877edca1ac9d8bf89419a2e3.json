@@ -1,0 +1,40 @@
+{
+  "recordedAt": "2026-12-15T03:48:13.028Z",
+  "servRunId": "1595be00-a493-40ec-8575-e64a92fa5718",
+  "costUsd": 0.00006409,
+  "body": {
+    "id": "chatcmpl-EvDoKekxaGnP5ggkVSLiMXNZK99nc",
+    "object": "chat.completion",
+    "created": 1797306492,
+    "model": "gpt-6-luna",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "role": "assistant",
+          "content": "{\"reason\":\"The sentiment is positive because the speaker says they love the product.\"}",
+          "refusal": null,
+          "annotations": []
+        },
+        "finish_reason": "stop"
+      }
+    ],
+    "usage": {
+      "prompt_tokens": 253,
+      "completion_tokens": 48,
+      "total_tokens": 301,
+      "prompt_tokens_details": {
+        "cached_tokens": 0,
+        "cache_write_tokens": 0,
+        "audio_tokens": 0
+      },
+      "completion_tokens_details": {
+        "reasoning_tokens": 18,
+        "audio_tokens": 0,
+        "accepted_prediction_tokens": 0,
+        "rejected_prediction_tokens": 0
+      }
+    },
+    "service_tier": "default"
+  }
+}

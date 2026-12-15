@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { defineGraph, runGraph, script, type ModelNode } from "@hms1499/servkit";
-import sentiment from "./graph-files/sentiment.js";
+import sentiment from "../examples/sentiment/graph.ts";
 import { chatReply, raw, stubFetch } from "./helpers.js";
 
 const text = { text: "I love it" };
