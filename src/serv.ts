@@ -166,7 +166,8 @@ function statusError(status: number, reason: string | undefined, target: Target)
     if (status === 502) {
       return new GraphRunFailed(`${detail} Open the run in the graph's Runs panel to see which step failed.`);
     }
-    if (status >= 500) return new ApiError(`${detail} ${BILLING_WARNING}`, status);
+    // A success without a readable answer may have run, just like a server error.
+    if (status >= 500 || status < 300) return new ApiError(`${detail} ${BILLING_WARNING}`, status);
   }
   return new ApiError(detail, status);
 }

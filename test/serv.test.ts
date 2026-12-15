@@ -87,6 +87,13 @@ test("a 200 that is not JSON becomes ApiError", async () => {
   await expect(chat(body, key)).rejects.toMatchObject({ name: "ApiError", status: 200 });
 });
 
+test("a graph run answering 200 without JSON warns about billing", async () => {
+  stubFetch({ body: "<html>" });
+  const error = await callGraph("gr_1", {}, key).catch((e) => e);
+  expect(error).toMatchObject({ name: "ApiError", status: 200 });
+  expect(error.message).toMatch(/may still finish and be billed/);
+});
+
 test("a missing key or system prompt fails before any request", async () => {
   vi.stubEnv("SERV_API_KEY", "");
   const f = stubFetch();
