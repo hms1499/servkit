@@ -108,3 +108,22 @@ test("a response without a body can be replayed", async () => {
   await pay(`${seller.url}/quote`, "record");
   expect((await pay(`${seller.url}/quote`, "replay")).response.status).toBe(204);
 });
+
+test("a binary response is replayed byte for byte", async () => {
+  const bytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0xff, 0xfe, 0x80]);
+  const seller = await startSeller({ onPaid: (res) => res.writeHead(200, settled).end(bytes) });
+  await pay(`${seller.url}/quote`, "record");
+  const { response } = await pay(`${seller.url}/quote`, "replay");
+  expect(Buffer.from(await response.arrayBuffer())).toEqual(bytes);
+});
+
+test("a seller error does not replace a good recording", async () => {
+  let broken = false;
+  const seller = await startSeller({
+    onPaid: (res) => (broken ? res.writeHead(500, settled).end("sorry") : deliver.onPaid(res)),
+  });
+  await pay(`${seller.url}/quote`, "record");
+  broken = true;
+  expect((await pay(`${seller.url}/quote`, "record")).response.status).toBe(500);
+  expect(await (await pay(`${seller.url}/quote`, "replay")).response.json()).toEqual({ fare: 12 });
+});

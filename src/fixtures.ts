@@ -54,6 +54,8 @@ export interface PaymentFixture {
   status: number;
   contentType: string | null;
   body: string;
+  /** Set when the body is not text, and is stored as base64. */
+  base64?: boolean;
   txHash: string;
   amountUsd: number;
   payTo: string;

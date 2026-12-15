@@ -98,6 +98,7 @@ test.each([
   ["another network", { network: "eip155:8453" }, /kite-testnet/],
   ["another asset", { asset: PAY_TO }, /pieUSD/],
   ["another scheme", { scheme: "upto" }, /exact/],
+  ["a permit2 payment", { extra: { assetTransferMethod: "permit2" } }, /permit2/],
   ["an invalid payTo", { payTo: "0x123" }, /payTo/],
   ["a broken amount", { amount: "-5" }, /amount/],
 ])("refuses %s without signing", async (_name, terms, message) => {
@@ -276,4 +277,30 @@ test("another spelling of the same URL does not get around an unknown payment", 
     expect((await fails(pay(url))).name).toBe("PaymentOutcomeUnknown");
   }
   expect(seller.signed()).toHaveLength(1);
+});
+
+test("sends the seller's x402 extensions back unchanged, and none when there are none", async () => {
+  const extensions = { "payment-id": { info: { required: true } } };
+  const seller = await startSeller({ offer: { extensions } });
+  await pay(`${seller.url}/quote`);
+  expect(seller.signed()[0]!.payment.extensions).toEqual(extensions);
+
+  const plain = await startSeller();
+  await pay(`${plain.url}/quote`);
+  expect(plain.signed()[0]!.payment).not.toHaveProperty("extensions");
+});
+
+test("a seller cannot send control codes to the terminal through an error", async () => {
+  const seller = await startSeller({ onPaid: (res) => res.writeHead(400).end("\u001b[2Jfake\r\nprompt\u009b1m") });
+  const error = await fails(pay(`${seller.url}/quote`));
+  expect(error.message).toContain("fake");
+  expect(error.message).not.toMatch(/[\u0000-\u001f\u007f-\u009f]/);
+});
+
+test("an unknown network is a typed error before any request", async () => {
+  const seller = await startSeller();
+  const error = await fails(pay(`${seller.url}/quote`, { network: "kite" as any }));
+  expect(error.name).toBe("InputInvalid");
+  expect(error.message).toContain("kite-testnet");
+  expect(seller.requests).toEqual([]);
 });

@@ -36,7 +36,9 @@ export interface Receipt {
 
 export function readReceipt(path: string): Receipt {
   try {
-    return JSON.parse(readFileSync(path, "utf8"));
+    const receipt = JSON.parse(readFileSync(path, "utf8"));
+    if (receipt === null || typeof receipt !== "object") throw new TypeError("Not a JSON object.");
+    return receipt;
   } catch (cause) {
     const error = new InputInvalid(`The receipt ${path} cannot be read. Fix or move it before paying again.`);
     error.cause = cause;

@@ -22,13 +22,15 @@ interface SellerRequest {
 interface SellerOptions {
   /** Changes to the payment terms. */
   terms?: Record<string, unknown>;
+  /** More fields next to the terms. */
+  offer?: Record<string, unknown>;
   termsIn?: "header" | "body";
   /** Answers a paid request. The default delivers the goods and confirms the payment. */
   onPaid?: (res: ServerResponse, req: SellerRequest) => void;
 }
 
 /** A real HTTP server that sells one thing over x402, for testing how we pay. */
-export async function startSeller({ terms, termsIn = "header", onPaid }: SellerOptions = {}) {
+export async function startSeller({ terms, offer, termsIn = "header", onPaid }: SellerOptions = {}) {
   const requests: SellerRequest[] = [];
   const server = createServer(async (req, res) => {
     let body = "";
@@ -64,6 +66,7 @@ export async function startSeller({ terms, termsIn = "header", onPaid }: SellerO
           ...terms,
         },
       ],
+      ...offer,
     };
     if (termsIn === "header") res.writeHead(402, { "payment-required": encode(required) }).end("{}");
     else res.writeHead(402).end(JSON.stringify(required));

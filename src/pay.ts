@@ -17,7 +17,7 @@ export interface PayOptions {
   runId?: string;
   init?: { method?: string; headers?: Record<string, string>; body?: string };
   /**
-   * live (default) pays. record pays and saves the response.
+   * live (default) pays. record pays and saves the response, unless it is an HTTP error.
    * replay pays nothing: it answers from a recording and needs no wallet.
    */
   mode?: "live" | "record" | "replay";
@@ -45,6 +45,7 @@ interface Terms {
   /** Sent back to the seller exactly as received. */
   accepted: unknown;
   resource: unknown;
+  extensions: unknown;
 }
 
 /**
@@ -57,6 +58,9 @@ interface Terms {
 export async function payX402(address: string, opts: PayOptions): Promise<PayResult> {
   const { network, maxUsd, runId = randomUUID(), init = {}, mode = "live", timeoutMs = 60_000 } = opts;
   const { receiptsDir = "receipts", fixturesDir = "fixtures" } = opts;
+  if (!Object.hasOwn(NETWORKS, network)) {
+    throw new InputInvalid(`"${network}" is not a network. Use one of: ${Object.keys(NETWORKS).join(", ")}.`);
+  }
   if (!Number.isFinite(maxUsd) || maxUsd <= 0) throw new InputInvalid(`maxUsd must be above 0. Got ${maxUsd}.`);
   const url = checkUrl(address);
   const method = init.method?.toUpperCase() ?? "GET";
@@ -64,7 +68,9 @@ export async function payX402(address: string, opts: PayOptions): Promise<PayRes
   const request = { url, method, requestHash, network, asset: NETWORKS[network].asset, runId, servRunId: null };
 
   if (mode === "replay") {
-    const { status, contentType, body, txHash, amountUsd, payTo } = await loadPayment(fixturesDir, requestHash, url);
+    const recorded = await loadPayment(fixturesDir, requestHash, url);
+    const { status, contentType, txHash, amountUsd, payTo } = recorded;
+    const body = Buffer.from(recorded.body, recorded.base64 ? "base64" : "utf8");
     const receiptPath = createReceipt(receiptsDir, {
       ...request,
       status: "settled",
@@ -79,7 +85,7 @@ export async function payX402(address: string, opts: PayOptions): Promise<PayRes
       note: "REPLAY: no payment was made",
     });
     const headers: Record<string, string> = contentType ? { "content-type": contentType } : {};
-    return { response: new Response(body || null, { status, headers }), txHash, amountUsd, payTo, receiptPath };
+    return { response: new Response(body.length > 0 ? body : null, { status, headers }), txHash, amountUsd, payTo, receiptPath };
   }
 
   const first = await firstRequest(url, init, timeoutMs);
@@ -116,11 +122,16 @@ export async function payX402(address: string, opts: PayOptions): Promise<PayRes
     resource: terms.resource,
     accepted: terms.accepted,
     payload: { signature, authorization: auth },
+    extensions: terms.extensions, // left out of the JSON when the seller sent none
   });
   const unknown = (reason: string, answer: Response | null, cause?: unknown) => {
     updateReceipt(receiptPath, { status: "unknown" });
-    // Sellers can echo what they received. A signature must not end up in a log.
-    const safe = reason.replaceAll(header, "[payment]").replaceAll(signature.slice(2), "[signature]").slice(0, 300);
+    // Sellers can echo what they received, or send codes that control a terminal. Neither belongs in a log.
+    const safe = reason
+      .replaceAll(header, "[payment]")
+      .replaceAll(signature.slice(2), "[signature]")
+      .replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ")
+      .slice(0, 300);
     const error = new PaymentOutcomeUnknown(
       `The payment was not confirmed (${safe}). It may still go through. Run checkReceipt("${receiptPath}") before paying again.`,
       receiptPath,
@@ -161,18 +172,23 @@ export async function payX402(address: string, opts: PayOptions): Promise<PayRes
   await attempt(() => updateReceipt(receiptPath, { status: "settled", txHash }));
   const { response, error } = await download(live);
   if (error) problems.push(error);
-  if (mode === "record" && !error) {
-    await attempt(async () =>
-      savePayment(fixturesDir, requestHash, {
+  // A seller's error is not worth replaying, and must not replace a good recording.
+  if (mode === "record" && !error && response.ok) {
+    await attempt(async () => {
+      const bytes = Buffer.from(await response.clone().arrayBuffer());
+      const text = bytes.toString("utf8");
+      const isText = Buffer.from(text, "utf8").equals(bytes);
+      await savePayment(fixturesDir, requestHash, {
         recordedAt: new Date().toISOString(),
         status: response.status,
         contentType: response.headers.get("content-type"),
-        body: await response.clone().text(),
+        body: isText ? text : bytes.toString("base64"),
+        ...(!isText && { base64: true }),
         txHash,
         amountUsd,
         payTo: terms.payTo,
-      }),
-    );
+      });
+    });
   }
   if (problems.length > 0) {
     const failed = new PaidWithError(
@@ -242,10 +258,15 @@ function readTerms(required: any, network: KiteNetwork, maxUsd: number): Terms {
     throw new PaymentRefused("The seller asked for payment, but not with x402 v2 terms.");
   }
   const { caip2, asset, symbol, decimals } = NETWORKS[network];
-  const accepted = required.accepts.find(
+  const matching = required.accepts.filter(
     (a: any) =>
       a?.scheme === "exact" && a.network === caip2 && isAddress(a.asset) && isAddressEqual(a.asset, asset),
   );
+  // We sign EIP-3009, which is also what x402 means when a seller names no method.
+  const accepted = matching.find((a: any) => (a.extra?.assetTransferMethod ?? "eip3009") === "eip3009");
+  if (matching.length > 0 && !accepted) {
+    throw new PaymentRefused(`The seller wants ${matching[0].extra.assetTransferMethod}, but servkit pays with EIP-3009.`);
+  }
   if (!accepted) {
     throw new PaymentRefused(`The seller does not accept an "exact" payment in ${symbol} on ${network}.`);
   }
@@ -264,6 +285,7 @@ function readTerms(required: any, network: KiteNetwork, maxUsd: number): Terms {
     validitySeconds: seconds > 0 ? Math.floor(Math.min(seconds, MAX_VALIDITY_S)) : 60,
     accepted,
     resource: required.resource,
+    extensions: required.extensions,
   };
 }
 

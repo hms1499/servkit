@@ -80,8 +80,8 @@ test.each(["settled", "failed"] as const)("a %s receipt does not block", (status
   expect(() => createReceipt(dir, receipt({ runId: "r2" }))).not.toThrow();
 });
 
-test("an unreadable receipt stops payments and names the file", () => {
-  writeFileSync(join(dir, "broken.json"), "{");
+test.each(["{", "null", "5"])("an unreadable receipt (%s) stops payments and names the file", (content) => {
+  writeFileSync(join(dir, "broken.json"), content);
   expect(() => createReceipt(dir, receipt())).toThrow(/broken\.json/);
 });
 
