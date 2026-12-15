@@ -16,3 +16,4 @@ export { runGraph, type RunOptions, type RunResult, type TraceEntry } from "./ru
 export { exportGraph, type ExportedGraph } from "./export.js";
 export type { KiteNetwork } from "./kite.js";
 export { checkReceipt, linkReceipt, readReceipt, type Receipt } from "./receipts.js";
+export { payX402, type PayOptions, type PayResult } from "./pay.js";
