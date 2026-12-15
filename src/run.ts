@@ -9,6 +9,7 @@ import {
   OutputTruncated,
   ServkitError,
 } from "./errors.js";
+import { loadFixture, saveFixture, type FixtureRef } from "./fixtures.js";
 import type { Ctx, Graph, ModelNode, Node } from "./graph.js";
 import { chat, costUsd, listModels, type ChatBody, type ServReply } from "./serv.js";
 
@@ -21,6 +22,10 @@ export interface RunOptions {
   /** Defaults to the SERV_API_KEY environment variable. */
   apiKey?: string;
   timeoutMs?: number;
+  /** Saves every model reply, so the run can be replayed. */
+  record?: boolean;
+  /** Where recordings live. Defaults to "fixtures". */
+  fixturesDir?: string;
 }
 
 export interface TraceEntry {
@@ -49,6 +54,15 @@ export interface RunResult<T> {
   recordedAt: string | null;
 }
 
+/** The state of one run. */
+interface Run {
+  graph: string;
+  opts: RunOptions;
+  trace: TraceEntry[];
+  /** Date of the oldest recording used so far. */
+  recordedAt: string | null;
+}
+
 /** Thrown by ctx.stop() and caught by the runner. */
 class Stop {
   constructor(readonly output: unknown) {}
@@ -66,13 +80,17 @@ export async function runGraph<I extends z.ZodObject, O extends z.ZodObject>(
     if (!parsed.success) {
       throw new InputInvalid(`Graph "${graph.name}" got a bad input.\n${z.prettifyError(parsed.error)}`);
     }
-    const trace: TraceEntry[] = [];
-    if (opts.backend !== "local") throw new GraphInvalid(`The ${opts.backend} backend is not available yet.`);
+    if (opts.record && opts.backend === "replay") {
+      throw new InputInvalid("A replay cannot be recorded. Record on the local or console backend.");
+    }
+    const run: Run = { graph: graph.name, opts, trace: [], recordedAt: null };
+    if (opts.backend === "console") throw new GraphInvalid(`The ${opts.backend} backend is not available yet.`);
     if (!graph.nodes) {
       throw new GraphInvalid(`Graph "${graph.name}" has no nodes, so it can only run on the console backend.`);
     }
-    if (graph.guard) await checkGuard(parsed.data, opts, trace);
-    const output = await runNodes(graph.nodes, parsed.data, opts, trace);
+    if (graph.guard) await checkGuard(run, parsed.data);
+    const output = await runNodes(run, graph.nodes, parsed.data);
+    const { trace } = run;
 
     return {
       output: checkOutput(`Graph "${graph.name}"`, graph.output, output, JSON.stringify(output)),
@@ -88,7 +106,7 @@ export async function runGraph<I extends z.ZodObject, O extends z.ZodObject>(
       runId,
       servRunId: null,
       backend: opts.backend,
-      recordedAt: null,
+      recordedAt: run.recordedAt,
     };
   } catch (error) {
     if (error instanceof ServkitError) error.runId = runId;
@@ -96,7 +114,7 @@ export async function runGraph<I extends z.ZodObject, O extends z.ZodObject>(
   }
 }
 
-async function runNodes(nodes: Node[], input: unknown, opts: RunOptions, trace: TraceEntry[]): Promise<unknown> {
+async function runNodes(run: Run, nodes: Node[], input: unknown): Promise<unknown> {
   const ctx: Ctx = {
     input,
     out: {},
@@ -113,10 +131,10 @@ async function runNodes(nodes: Node[], input: unknown, opts: RunOptions, trace: 
         try {
           output = await node.run(ctx);
         } finally {
-          trace.push(scriptEntry(node.name, Date.now() - started));
+          run.trace.push(scriptEntry(node.name, Date.now() - started));
         }
       } else {
-        output = await runModelNode(node, node.input(ctx), opts, trace);
+        output = await runModelNode(run, node, node.input(ctx));
       }
       ctx.out[node.name] = output;
     } catch (error) {
@@ -131,13 +149,8 @@ async function runNodes(nodes: Node[], input: unknown, opts: RunOptions, trace: 
   return output;
 }
 
-async function runModelNode(
-  node: ModelNode,
-  input: unknown,
-  opts: RunOptions,
-  trace: TraceEntry[],
-): Promise<unknown> {
-  const reply = await callModel(node.name, node.type, opts, trace, {
+async function runModelNode(run: Run, node: ModelNode, input: unknown): Promise<unknown> {
+  const reply = await callModel(run, node.name, node.type, {
     model: node.model,
     messages: [
       { role: "system", content: node.prompt },
@@ -159,8 +172,8 @@ async function runModelNode(
 }
 
 /** Prompt Guard does not run inside graphs, so it gets its own call on the raw input. */
-async function checkGuard(input: unknown, opts: RunOptions, trace: TraceEntry[]): Promise<void> {
-  const reply = await callModel("prompt-guard", "guard", opts, trace, {
+async function checkGuard(run: Run, input: unknown): Promise<void> {
+  const reply = await callModel(run, "prompt-guard", "guard", {
     model: GUARD_MODEL,
     messages: [
       { role: "system", content: "Reply with OK." },
@@ -177,33 +190,53 @@ async function checkGuard(input: unknown, opts: RunOptions, trace: TraceEntry[])
   }
 }
 
-async function callModel(
-  node: string,
-  type: TraceEntry["type"],
-  opts: RunOptions,
-  trace: TraceEntry[],
-  body: ChatBody,
-): Promise<ServReply> {
-  const reply = await chat(body, servOptions(opts));
-  if (!reply.body.choices?.[0]?.message || !reply.body.usage) {
-    withRunId(reply, () => {
-      throw new OutputInvalid(`"${node}": SERV's reply has an unexpected shape.`, JSON.stringify(reply.body));
-    });
-  }
-  const { prompt_tokens: inputTokens, completion_tokens: outputTokens } = reply.body.usage;
-  // The answer is already paid for, so a missing price list must not lose it.
-  const models = await listModels(servOptions(opts)).catch(() => []);
-  trace.push({
+async function callModel(run: Run, node: string, type: TraceEntry["type"], body: ChatBody): Promise<ServReply> {
+  const opts = servOptions(run.opts);
+  const ref: FixtureRef =
+    type === "guard"
+      ? { graph: run.graph, kind: "guard", key: body }
+      : { graph: run.graph, kind: "local", node, key: body };
+
+  const { reply, cost } = await send(run, ref, () => chat(body, opts), async (reply) => {
+    if (!reply.body.choices?.[0]?.message || !reply.body.usage) {
+      withRunId(reply, () => {
+        throw new OutputInvalid(`"${node}": SERV's reply has an unexpected shape.`, JSON.stringify(reply.body));
+      });
+    }
+    // The answer is already paid for, so a missing price list must not lose it.
+    const models = await listModels(opts).catch(() => []);
+    return costUsd(body.model, reply.body.usage.prompt_tokens, reply.body.usage.completion_tokens, models);
+  });
+  run.trace.push({
     node,
     type,
     model: body.model,
     ms: reply.ms,
-    inputTokens,
-    outputTokens,
-    costUsd: costUsd(body.model, inputTokens, outputTokens, models),
+    inputTokens: reply.body.usage.prompt_tokens,
+    outputTokens: reply.body.usage.completion_tokens,
+    costUsd: cost,
     requestId: reply.servRunId,
   });
   return reply;
+}
+
+/** The one place where a model call goes live, gets recorded, or is replayed. */
+async function send(
+  run: Run,
+  ref: FixtureRef,
+  call: () => Promise<ServReply>,
+  price: (reply: ServReply) => Promise<number | null>,
+): Promise<{ reply: ServReply; cost: number | null }> {
+  const { backend, record, fixturesDir = "fixtures" } = run.opts;
+  if (backend === "replay") {
+    const { body, servRunId, costUsd, recordedAt } = await loadFixture(fixturesDir, ref);
+    if (run.recordedAt === null || recordedAt < run.recordedAt) run.recordedAt = recordedAt;
+    return { reply: { body, servRunId, ms: 0 }, cost: costUsd };
+  }
+  const reply = await call();
+  const cost = await price(reply);
+  if (record) await saveFixture(fixturesDir, ref, reply, cost);
+  return { reply, cost };
 }
 
 function servOptions({ apiKey, timeoutMs }: RunOptions) {
