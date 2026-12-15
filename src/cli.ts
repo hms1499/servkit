@@ -4,12 +4,14 @@ import { resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { ServkitError } from "./errors.js";
+import { exportGraph } from "./export.js";
 import type { Graph } from "./graph.js";
 import { runGraph, type RunOptions, type RunResult } from "./run.js";
 
 const USAGE = `Usage:
   servkit run <graph.ts> --input '<json>' [options]      Run a graph
   servkit record <graph.ts> --input '<json>' [options]   Run it for real and save the replies for replay
+  servkit export <graph.ts>                              Print what to paste into the OpenServ console
 
 Options:
   --backend <name>         local (default) or console; "run" also accepts replay
@@ -38,7 +40,11 @@ export async function main(argv: string[], io: Io): Promise<number> {
       return 0;
     }
     const [command, file] = positionals;
-    if ((command !== "run" && command !== "record") || !file) throw new UsageError(USAGE);
+    if (!command || !["run", "record", "export"].includes(command) || !file) throw new UsageError(USAGE);
+    if (command === "export") {
+      io.out(formatExport(await loadGraph(file)));
+      return 0;
+    }
 
     const record = command === "record";
     const backends = record ? (["local", "console"] as const) : (["local", "console", "replay"] as const);
@@ -114,6 +120,13 @@ function parseInput(text: string | undefined): unknown {
   } catch (error) {
     throw new UsageError(`--input is not valid JSON: ${(error as Error).message}`);
   }
+}
+
+function formatExport(graph: Graph): string {
+  const { mermaid, prompt, outputSchema } = exportGraph(graph);
+  const diagram = mermaid ? `\`\`\`mermaid\n${mermaid}\n\`\`\`` : "This graph has no nodes to draw.";
+  const schema = JSON.stringify(outputSchema, null, 2);
+  return `## Diagram\n\n${diagram}\n\n## Console prompt\n\n${prompt}\n\n## Output schema\n\n${schema}\n`;
 }
 
 function formatRun(result: RunResult<unknown>, opts: RunOptions): string {

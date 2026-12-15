@@ -13,3 +13,4 @@ export {
   type ScriptNode,
 } from "./graph.js";
 export { runGraph, type RunOptions, type RunResult, type TraceEntry } from "./run.js";
+export { exportGraph, type ExportedGraph } from "./export.js";
